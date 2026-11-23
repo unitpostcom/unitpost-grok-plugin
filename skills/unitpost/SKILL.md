@@ -688,6 +688,7 @@ A list kept outside Unitpost needs no contact import. A campaign takes up to 5,0
 - A 5xx or a timeout may or may not have sent the message: its answer can be lost after the send was accepted. Send every message with an `Idempotency-Key` from the first attempt, and retry with the same key and the same body: that is safe either way. Without a key, a retry after a 5xx can send twice.
 - The SDKs and the CLI already retry a 429 and a 5xx for sends with an idempotency key, honouring `Retry-After`. A raw HTTP client does not: write the retry and send the key.
 - If the user needs a higher limit, say that support can raise it for their workspace; do not work around it with more keys (the limit is per workspace).
+- To be sure an address gets nothing from a campaign, suppress or unsubscribe it before the campaign starts: one that is already sending can take up to 30 seconds to stop for that address.
 - A `413` means the request was over 30 MB and nothing in it was processed: do not retry it as it is. Make it smaller: hand a file or an image over by `url` or an upload session instead of base64, and split many messages into several batches.
 <!-- /generated:send-paths -->
 
