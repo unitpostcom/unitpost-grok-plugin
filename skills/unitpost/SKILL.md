@@ -1042,6 +1042,19 @@ the same purchase meanwhile (a 409 `conflict` names the order still in flight). 
 under the key's name. A toll-free number is a quote too: `toll_free_number` with `messaging_program_id` and
 `opt_in_evidence_file_id` (the screenshot of where people agree to the texts).
 
+**The SMS account review** (ADR-0187). Unitpost reviews every new SMS account before its first carrier order, usually within one business day.
+Until it's approved, every carrier order but a first 10DLC brand registration answers 409 `sms_review_pending` and
+charges nothing (brand vetting, 10DLC campaigns and numbers, toll-free and Canadian numbers, Sender IDs, and the free
+resubmits). The first `ten_dlc_brand_registration` is charged at the confirm and held: its quote and the brand read
+`pending` until the approval, then it goes to carriers (or the fee comes back if the account is declined). While it's in review, brands and their documents, messaging programs, templates, topics, contacts, consent, test texts and sends from existing senders all work.
+Tell the user, keep building what works, and don't retry, re-quote or confirm in a loop: `usage_get` → `sms_review`
+reads `access` (`not_requested`, `pending`, `approved`, `rejected`), `rejection_reason`, `new_senders_held` and
+`send_cap`, and `error.doc_url` links https://www.unitpost.com/docs/sms/start#sms-start-review. A 403
+`account_under_review` is either a declined account (`details[].code` `sms_access_rejected`; senders it has keep
+working) or one under review that can't add senders (`account_review_hold`): only support changes either. A 429
+`quota_exceeded` with `details[].code` `risk_throttled` is the review's daily send cap, not a plan limit: upgrading
+doesn't raise it, it resets at 00:00 UTC, and a send is never split to get past it.
+
 **In the CLI**, a sample of the SMS commands (all of them are in the command
 map under [Driving the CLI](#driving-the-cli), with the shared rules on output,
 exit codes and confirmation):
@@ -1126,13 +1139,14 @@ returns each identity's `reach`.
 
 - A US toll-free or 10-digit local (10DLC) number reaches US recipients only.
 - A **Canadian local number** (`type: "long_code"`, `country: "CA"`) reaches
-  Canadian recipients only. It is instant and needs no carrier registration
-  (a small monthly fee). Sending to both the US and Canada needs both
-  identities; a US toll-free never reaches Canada.
+  Canadian recipients only. It needs no carrier registration (a small monthly
+  fee) and is instant once the account's SMS review is approved. Sending to
+  both the US and Canada needs both identities; a US toll-free never reaches
+  Canada.
 - An alphanumeric **Sender ID** shows the brand name on the handset instead of
-  a number. It is free and enabled per destination country: instant in most
-  of Europe, Latin America, Asia-Pacific, and Africa; requires regulator
-  registration in some countries (United Kingdom, Spain, Singapore, and
+  a number. It is free and enabled per destination country: instant (once the
+  account's SMS review is approved) in most of Europe, Latin America,
+  Asia-Pacific, and Africa; requires regulator registration in some countries (United Kingdom, Spain, Singapore, and
   others), where approval takes days to weeks; not available in the United
   States, Canada, or China.
 - Sender IDs are one-way. Recipients cannot text STOP (or anything else) to
