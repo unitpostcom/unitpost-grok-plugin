@@ -1267,8 +1267,8 @@ branch → send) are built in the **dashboard Automations canvas or via Ask Unit
 public API / MCP / SDK surface for automations yet** — don't invent tool names
 for them (a beta `/v1/automations` API exists behind a launch flag and its MCP
 tools appear automatically when it ships; until then they are not advertised
-and any call returns 404). The one exception is the trigger side: your backend can emit
-**custom events** with `events_emit` (`POST /v1/events`) using **bare names**
+and any call returns 404). The one exception is the trigger side: your backend can send
+**custom events** to `POST /v1/events` (REST) using **bare names**
 (`cart.updated` — never a `custom.` prefix, never a reserved platform prefix
 like `email.`/`contact.`/`automation.`); link the event to a contact with
 `contact_id` (any channel) or `email`. Unknown emails never create contacts —
@@ -1280,7 +1280,6 @@ has sent `cart.updated` yet" — and what will surprise them, like existing
 contacts not entering) and can **dry-run** it for one contact without sending.
 If you help someone build the backend side, send the event with the exact name
 the journey listens for, and create the contact first.
-
 ## Migrating from another provider
 
 If the user currently sends with **Resend, SendGrid, Mailgun, Postmark, Brevo,
