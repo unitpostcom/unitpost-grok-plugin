@@ -1259,27 +1259,27 @@ and the `sms.suppressed` webhook `reason`.
 - A `404` from every `sms_*` tool means SMS is switched off for the
   deployment. Say SMS is not available right now; do not retry.
 
-## Automations (event-driven journeys) — dashboard + Ask Unit only
+## Automations (event-driven journeys) — not enabled yet
 
 Multi-step journeys (welcome series, abandoned cart, winback: trigger → wait →
-branch → send) are built in the **dashboard Automations canvas or via Ask Unit**
-(draft → validate → publish, with run history per enrollment). There is **no
-public API / MCP / SDK surface for automations yet** — don't invent tool names
-for them (a beta `/v1/automations` API exists behind a launch flag and its MCP
-tools appear automatically when it ships; until then they are not advertised
-and any call returns 404). The one exception is the trigger side: your backend can send
+branch → send) are **not enabled on Unitpost yet**. There is **no public API /
+MCP / SDK surface for automations yet** — don't invent tool names for them
+(the `/v1/automations` API exists behind a launch flag and its MCP tools
+appear automatically when it ships; until then they are not advertised and
+any call returns 404). The one exception is the trigger side: your backend can send
 **custom events** to `POST /v1/events` (REST) using **bare names**
 (`cart.updated` — never a `custom.` prefix, never a reserved platform prefix
 like `email.`/`contact.`/`automation.`); link the event to a contact with
 `contact_id` (any channel) or `email`. Unknown emails never create contacts —
 the event still lands, but no journey enrolls until the contact exists.
 
-Before a journey goes live, Ask Unit reads its **readiness** report (what
-still blocks it, what the user or their developer must provide — e.g. "nothing
-has sent `cart.updated` yet" — and what will surprise them, like existing
-contacts not entering) and can **dry-run** it for one contact without sending.
-If you help someone build the backend side, send the event with the exact name
-the journey listens for, and create the contact first.
+Once automations are enabled, a journey is checked before it goes live: a
+**readiness** report (what still blocks it, what the user or their developer
+must provide — e.g. "nothing has sent `cart.updated` yet" — and what will
+surprise them, like existing contacts not entering) and a **dry run** for one
+contact without sending. If you help someone build the backend side now, send
+the event with the exact name the journey will listen for, and create the
+contact first.
 ## Migrating from another provider
 
 If the user currently sends with **Resend, SendGrid, Mailgun, Postmark, Brevo,
