@@ -19,6 +19,15 @@ sending domains, and webhooks in your Unitpost workspace.
 The plugin contains no executable scripts, hooks, downloaded binaries, or
 embedded credentials.
 
+## The Unitpost CLI (optional)
+
+The skill can show `unitpost` CLI commands. The plugin never installs the CLI;
+if you want it, install it yourself, once, and pin the version: the npm package
+`unitpost-cli` (source: https://github.com/unitpostcom/unitpost-cli) or
+`unitpost` from the Homebrew tap `unitpostcom/tap` (source:
+https://github.com/unitpostcom/homebrew-tap). The install scripts on
+https://www.unitpost.com/docs/cli check the download's SHA-256 first.
+
 ## Authentication and access
 
 The first connection uses Unitpost OAuth 2.1 with PKCE. Sign in to Unitpost,

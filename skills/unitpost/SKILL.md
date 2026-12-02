@@ -3,6 +3,7 @@ name: unitpost
 description: >-
   Use when sending transactional or marketing email;
   sending SMS text messages (consent, senders, country reach, sms_send);
+  building automations (event-driven journeys: trigger, wait, branch, send) with automations_*;
   managing contacts, segments, topics, templates, Brand Kit (on-brand
   voice/colors/logos via brand_kits_list / brand_kits_get / brand_kits_import),
   sending domains, inbound email, webhooks, or suppressions through Unitpost.
@@ -26,6 +27,7 @@ Use this skill whenever the user wants to:
 
 - Send an email — one-off transactional, a batch, or a marketing campaign.
 - Send an **SMS** (paid plans): a transactional or marketing text, with consent, senders, and country reach. See **SMS** below.
+- Build an **automation** (a journey: trigger, wait, branch, send), dry-run it, and publish it when the user asks. See **Automations** below.
 - Manage **contacts**, custom **contact fields**, **segments**, or subscription
   **topics**.
 - Create or edit **templates** — by default a **Design** email as `tsx` built
@@ -260,17 +262,13 @@ inlined) or search them via `docs_search` on the MCP server.
 user is working in a terminal, writing a shell script, or wiring a CI step —
 and when you want to **show the user a command they can re-run themselves**.
 
-```bash
-brew install unitpostcom/tap/unitpost               # standalone binary, no Node.js
-npm install -g unitpost-cli                          # or npm, with Node 20+ (npx unitpost-cli@latest for a one-off)
+The user installs the CLI themselves, as a one-time step (this plugin's README names the package and its source). Don't install, upgrade or fetch it for them. When `unitpost` isn't on the PATH, use this plugin's MCP tools instead, or point the user to the README. Keep it current through the user: when the CLI prints "A new version of the Unitpost CLI is available" (its own daily check, on stderr), give the user that notice's exact update command to run.
 
+```bash
 unitpost login                   # browser OAuth (same AS as MCP), every permission the CLI uses
 unitpost login --key pk_live_…   # or store an API key instead
 unitpost whoami                  # which credential is in use, what it can do, what it lacks
 ```
-
-Without Homebrew or Node.js, the checksum-verified install script is on
-https://www.unitpost.com/docs/cli.
 
 In CI, skip `login` entirely and set `UNITPOST_API_KEY` in the environment.
 
@@ -686,6 +684,7 @@ A list kept outside Unitpost needs no contact import. A campaign takes up to 5,0
 - Before you write or run a loop of single sends, tell the user the limit (10 requests a second by default) and pace the loop under it.
 - A 429 means that message was NOT sent. Retry it after `Retry-After`: a refused send that is not retried is lost, nothing queues it for you.
 - A 5xx or a timeout may or may not have sent the message: its answer can be lost after the send was accepted. Send every message with an `Idempotency-Key` from the first attempt, and retry with the same key and the same body: that is safe either way. Without a key, a retry after a 5xx can send twice.
+- A `503 server_busy` means Unitpost is overloaded right now. A batch, a campaign send or an import is turned away before single sends. Retry after its `Retry-After` (a few seconds) with the same `Idempotency-Key`; do not retry faster, and do not split the work into more requests to get through.
 - The SDKs and the CLI already retry a 429 and a 5xx for sends with an idempotency key, honouring `Retry-After`. A raw HTTP client does not: write the retry and send the key.
 - If the user needs a higher limit, say that support can raise it for their workspace; do not work around it with more keys (the limit is per workspace).
 - To be sure an address gets nothing from a campaign, suppress or unsubscribe it before the campaign starts: one that is already sending can take up to 30 seconds to stop for that address.
@@ -991,7 +990,8 @@ still needed) and read carrier registrations (`sms_registrations_list`).
 **Files and documents** (ADR-0159). A file the user gives you goes in with `files_create` first (`purpose`:
 `sms_opt_in_evidence` for an opt-in screenshot, a PNG up to 400 KB; `sms_document` for company papers, PDF/PNG/JPEG up to
 3 MB). From a public https `url`, or, for a LOCAL file, an upload session: call `files_create` with `content_type` and
-`size_bytes` (no `url`, no `data`), then `curl -T <path> -H "Content-Type: <type>" "<upload.url>"` (the URL is a
+`size_bytes` (no `url`, no `data`), then PUT the one file the user named (never a dotfile or a config file) to the
+`https://` presigned `upload.url`: `curl --proto =https -T ./<file> -H "Content-Type: <type>" "<upload.url>"` (the URL is a
 credential: don't show it). Never put a file's base64 in a tool call unless it is a few KB. Then pass the file's id where
 it's used: `sms_brand_documents_create` (`kind` + `file_id`; the documents Sender ID countries ask for),
 `opt_in_evidence_file_id` on a `toll_free_number` quote, `opt_in_screenshot_file_id` on a `ten_dlc_campaign` quote.
@@ -1259,27 +1259,135 @@ and the `sms.suppressed` webhook `reason`.
 - A `404` from every `sms_*` tool means SMS is switched off for the
   deployment. Say SMS is not available right now; do not retry.
 
-## Automations (event-driven journeys) — not enabled yet
+<!-- generated:automations (packages/contracts automations/ai-context.ts via npm run automations:ai-context; do not edit) -->
+## Automations (event-driven journeys)
 
-Multi-step journeys (welcome series, abandoned cart, winback: trigger → wait →
-branch → send) are **not enabled on Unitpost yet**. There is **no public API /
-MCP / SDK surface for automations yet** — don't invent tool names for them
-(the `/v1/automations` API exists behind a launch flag and its MCP tools
-appear automatically when it ships; until then they are not advertised and
-any call returns 404). The one exception is the trigger side: your backend can send
-**custom events** to `POST /v1/events` (REST) using **bare names**
-(`cart.updated` — never a `custom.` prefix, never a reserved platform prefix
-like `email.`/`contact.`/`automation.`); link the event to a contact with
-`contact_id` (any channel) or `email`. Unknown emails never create contacts —
-the event still lands, but no journey enrolls until the contact exists.
+An automation is a trigger, then blocks (send, wait, branch, update a contact, call a webhook), then exits, plus a policy (re-entry, frequency cap, goal, exit conditions). It is built as a draft, validated, dry-run and published. The tools are `automations_*`, `automation_runs_*`, `event_definitions_list` and `events_emit`; REST under `/v1/automations` and `/v1/events`. Ids are `atm_` (automation) and `run_` (run).
 
-Once automations are enabled, a journey is checked before it goes live: a
-**readiness** report (what still blocks it, what the user or their developer
-must provide — e.g. "nothing has sent `cart.updated` yet" — and what will
-surprise them, like existing contacts not entering) and a **dry run** for one
-contact without sending. If you help someone build the backend side now, send
-the event with the exact name the journey will listen for, and create the
-contact first.
+### Build in this order
+
+On MCP the core automations tools are in the default list; dry runs, the publish preview, your event list, stats, retries and archive are in the `automations` toolset: connect with `?toolsets=default,automations` (or `all`).
+
+1. Look before you build: Read the block catalog, the blueprints and the custom events the backend already sends (with their payload keys). Find the real template, topic or segment ids and a sender on a verified domain. Never invent an id, a sender or an event name. (`automations_catalog`, `automations_blueprints`, `event_definitions_list`, `email_templates_list`, `email_domains_list`)
+2. Save a draft: Start from a blueprint when one fits. Otherwise send the whole graph in one create call. Leave re-entry to the trigger's default unless the person asked for something else. On a custom-event trigger, runs per person at once is the person's call (readiness asks, `runs_per_person`): ask whether an event for someone already in the journey should start its own run or be ignored, and set `maxConcurrentRunsPerSubject` from their answer (1 for one run per person; up to 10 for a run per event, with each wait and the goal matched to `{{event.data.<key>}}`). For a once-ever journey (a welcome, onboarding or trial series) also set `reEntry: "never"`. Never set it on your own to make the item go away. A policy read back over the API or MCP lists the fields that came from defaults in `policy_defaults`: leave those out when you send the policy back, or they become choices. A draft never sends anything, and edits replace the graph and the policy whole. (`automations_create`, `automations_update`)
+3. Validate until clean: Validate, fix every error by its node_id and path, and validate again until ok is true (ok is false only with errors). You can check a proposed graph before saving it. Then read readiness: blockers, what the person or their developer still has to provide, and what will surprise them. Relay every needs_input and heads_up item to the person, one line each and counted, before you publish: they are the facts they agree to. A needs_input item owned by the user is a question (`runs_per_person`: one run per person, or one per event?): ask it, set what they answer, and validate again before publishing. (`automations_validate`)
+4. Dry run for one contact: Walk the draft for a real or made-up contact: which messages they would get, when, and which branch they would take. Nothing is sent. (`automations_simulate`)
+5. Preview an enrollment (manual trigger only): For a manual-enrollment automation, check whether a contact can be enrolled now and which rule would stop it, before enrolling anyone. (`automation_runs_enroll_preview`)
+6. Publish only when asked: Go live only when the person asks and readiness.ready is true: only a blocker refuses a publish, needs_input and heads_up items don't. Read the publish preview first when people are mid-journey (it doesn't repeat readiness: validate first). For a segment or topic trigger, `?backfill=true` on the preview says how many people already in it a backfill would start; ask, then pass that count as `backfill_count`. Publishing needs the automations:publish capability. (`automations_publish_preview`, `automations_publish`)
+7. Watch the first runs: Read the runs to see who entered and why someone didn't. A run's step timeline names the block it stopped at and the reason. (`automation_runs_list`, `automation_runs_get`)
+
+Ask the person before anything that can send: publishing, resuming, enrolling, retrying runs, skipping a wait, and emitting a test event. Drafts, validation and dry runs never send. The tools that can send: `automations_publish`, `automations_resume`, `automation_runs_enroll`, `automation_runs_retry`, `automation_runs_retry_failed`, `automation_runs_skip_wait`, `events_emit`.
+
+### Graph rules
+
+- Exactly one trigger. Block ids are short strings you choose. Omit `layout`.
+- Wire every handle of a multi-path block: Wait for event has `event` and `timeout`, If / else has `yes` and `no`, Multi-branch has `b1`..`bN` and `else`. End unused paths in an Exit block. No loops.
+- Durations are ISO 8601 (`PT4H`, `P2D`). A clock time ("10:00 their time", "next Monday at 9") is a Wait until block.
+- To time a step from a date ("3 days before the trial ends", "24 hours before the appointment"), use Wait until with `relativeTo`: `{ "relativeTo": { "path": "contact.trial_ends_at", "offset": "P3D", "direction": "before" }, "timeOfDay": "09:00", "timezone": "contact", "fallbackTimezone": "UTC" }`. `path` is a DATE contact field (`contact.<field>`) or a key of the trigger event (`event.data.<key>`); `timeOfDay` is optional (without it the wait ends at the exact moment).
+- Offsets in days, weeks, months or years keep the local time across daylight saving; hours and minutes are exact (`PT24H` is 24 real hours). A date field holding a day (stored as midnight UTC) means that calendar day in every time zone. In event data a bare `YYYY-MM-DD` is that day too, and a value with a time (`2026-12-05T09:00:00+09:00`, or `…T00:00:00Z`) is that exact instant: send a bare day when you mean a day.
+- A contact date that changes while a run waits re-times the wait (earlier continues sooner, later waits longer, cleared follows the no-date rule). An event's date is fixed when the run starts: send the event again to move it.
+- No usable date (missing, empty, not ISO 8601): `onMissingDate` is `exit` (default, sends nothing more), `continue`, or `branch` (wire the `no_date` handle). Moment already passed when the run gets there, or moved behind by a change: `onPassed` is `continue` (default), `exit`, or `branch` (wire the `passed` handle). A moment later than the run can wait (its `maxRunDuration`, 90 days unless set, or the longest wait) ends the run without sending (`wait_date_too_far`): raise `maxRunDuration` for dates months away. The step's output says which: `steps.<id>.output.date_status` is `on_time`, `passed`, `missing`, `invalid` or `too_far`.
+- An email's type is its template's (marketing or transactional); don't set `transactional` on the block. To change it, change the template's type with `email_templates_update { category }`, never the block: it changes every send of that template, so check `email_templates_usage` (in the `templates` toolset) and ask first. A `topicId` needs a marketing template; a fixed `to` needs a transactional one.
+- Data paths start with `contact.`, `handle.`, `event.`, `steps.<id>.output.` or `run.`. For the exact paths one block may read, call `automations_catalog` with `automation_id` and `node_id`.
+- `automations_update`: `definition` and `policy` each replace the stored value whole: read the automation first and send it back changed. A policy field left out goes back to its default, so a goal or re-entry you don't resend is dropped; leave `policy` out to keep it. Keep a block's `id` when you change its settings: on a live automation a new id is a removed block for the people waiting on it.
+
+### Conditions
+
+- Operators: `eq`, `neq`, `contains`, `not_contains`, `starts_with`, `ends_with`, `gt`, `gte`, `lt`, `lte`, `is_set`, `is_not_set`. For dates also `within_last_days`, `more_than_days_ago`, `within_next_days` (value: whole days, 1 to 3,650) and `before_now`, `after_now` (no value).
+- A date is ISO 8601 (`2026-12-01`, read as midnight UTC, or `2026-12-01T09:00:00Z`). A missing or unreadable date matches no date operator: "more than 90 days ago" is false for someone who never opened an email. Windows are rolling (N × 24 hours from now).
+- Segment membership puts the segment id in the field: `{ "field": "contact.segments.seg_…", "operator": "eq", "value": true }` (in it) or `"value": false` (not in it); `contact.segments` with `contains` and the id as the value is not membership (it reads a custom field named segments and matches nobody). Topic subscription: `{ "field": "contact.topics.top_…", "operator": "eq", "value": true }`, for every channel's topics alike (their own choice, else the topic's default). Read the ids first (segments and topics); never invent one.
+- Email engagement, read-only: `contact.email_stats.last_opened_at`, `contact.email_stats.last_clicked_at`, `contact.email_stats.last_sent_at`, `contact.email_stats.first_sent_at`, `contact.email_stats.sent`, `contact.email_stats.delivered`, `contact.email_stats.opened`, `contact.email_stats.clicked`, `contact.email_stats.bounced`, `contact.email_stats.complained`. The dates are empty when it never happened; opens include machine opens, so a click is the stronger signal.
+- A segment or topic a condition names must exist: validate and publish refuse a missing one (pinned to the condition), and deleting or archiving one a live automation uses is refused (`409 resource_in_use`, naming the automation). If one is gone anyway, the automation pauses (`dependency_broken`) and you're emailed.
+- Exit rules (`policy.exitConditions`) are checked before every block, and also as soon as a change to the contact made through the API, the dashboard or an automation arrives (a field update, a segment joined or left, a topic subscribed or unsubscribed): a matching run then ends even mid-wait. A change that sends no event (an import or a migration, a changed field default, engagement, time passing) is judged at the run's next block; a bulk segment or field edit sends one per contact, like a single change. Unsubscribing ends no run by itself: the person stays in, later marketing emails skip and other blocks still run, unless the exit rule has `contact.unsubscribed` eq true (readiness `unsubscribed_stay_in`).
+- Relative dates work in automation conditions only; a segment's own rules refuse them. In a segment, `contact.segments.…` and the like are ordinary custom-field paths. In an automation they mean membership only when the id is a real segment or topic id (`seg_…`, `top_…` or a UUID).
+
+### Guards that already apply
+
+- **No loops from its own sends.** An automation never starts from events its own steps caused, such as an open of its own email or its own contact update. A chain of automations that trigger each other stops after 5 hops.
+- **Auto-replies don't start runs.** Automation emails carry `Auto-Submitted: auto-generated`. An inbound email that reads as automatic (an out-of-office reply, a bounce, mail marked `Precedence: bulk`, `junk` or `list`) never starts or resumes a run while the trigger or wait keeps `ignoreAutomaticMail` on, which is the default. It never meets a goal either.
+- **Hourly run limit.** One contact can start at most 10 runs of one automation per rolling hour. Runs with no contact (an alert to a fixed address) are limited to 1,000 runs per hour per automation.
+- **Runs per person at once.** A contact has at most 1 live run of an automation at a time by default, a custom event included: a trigger that fires again while they are mid-journey starts nothing and is counted in the stats as held back by limits (`guard_trips.run_in_progress`). A custom-event journey whose Wait for event, goal or exit rule matches the run's own trigger (`{{event.data.<key>}}`), or that waits for a date in it, starts a run for each event instead, up to 10 at once by default (an appointment reminder per booking). `maxConcurrentRunsPerSubject` (1 to 10; "Runs per person at once" in the settings) sets it. On a custom event it is the person's call: readiness asks until it is set (`runs_per_person`), and agents ask before publishing. With several runs at once, match each wait and the goal to the run's own trigger so one doesn't move another; for a once-ever journey (a welcome or onboarding series) set it to 1 and `reEntry` to "never".
+- **No run when every message would skip.** Someone whose every reachable step is a message they'd be skipped for by consent (an email when they unsubscribed or aren't on its topic) doesn't enter: no run starts and nothing is billed (`guard_trips.no_consent`; the dry run says they wouldn't enter). A journey with any other action (a contact, topic or segment change, a webhook, an email to a fixed address), or a message that may go out, starts as usual. Other skips (no address, the suppression list, the frequency cap) are left to the step.
+- **Bulk edits that start automations.** A live automation that starts on the change (Joined segment on this segment, Contact updated on this field) starts for each contact it changes. Above the limits a publish backfill must fit (one backfill's maximum, the room under the live-run limits, and on a plan without a balance the runs this period has left) the call is refused with `422` and `details[0].code` `backfill_too_large`, `backfill_over_live_runs` or `backfill_over_runs`, naming the automation, and nothing is written. Change fewer contacts at once, or pause the automation first. The dashboard's confirm says how many people each would start first.
+- **Re-entry follows the trigger.** When you don't set `reEntry`, the trigger decides: Contact created: only once ever; Contact updated: every time; Joined segment: once every 30 days; Left segment: once every 30 days; Subscribed to topic: once every 30 days; Unsubscribed from topic: once every 30 days; Email activity: every time; Custom event: every time; Manual enrollment: every time. Set `reEntry` to "never", "always" or "once_per_interval" with `reEntryInterval` only when the person asks.
+- **Marketing frequency cap.** Across all automations, a contact gets at most 3 marketing emails in any 24 hours by default. A send over the cap is skipped, not failed. `maxSendsPerSubjectPerDay` in a policy sets the cap that automation's sends check, but the count is always the contact's marketing sends from every automation: at 1, this automation skips anyone another journey already mailed that day. Transactional sends and sends to a fixed address are never capped.
+- **Longest wait.** A wait, or a wait-for-event timeout, can be at most 365 days. Publish refuses a longer one.
+- **Runs end on their own.** A run ends after 90 days unless the policy's `maxRunDuration` says otherwise (at most 365 days). Publish refuses a path whose waits add up to more than that.
+- **Step budget.** A run executes at most 50 action steps. Waits, branches and exits are free and don't count. Publish refuses a path with more action blocks than that (`path_over_action_limit`). An automation holds at most 100 blocks and 200 connections.
+- **Live-run ceilings.** An automation holds at most 10,000 live runs by default (`maxActiveRuns`, up to 100,000), and a workspace at most 1,000,000 across all its automations. Past either, new people are turned away, not queued: they don't enter later, and readiness warns (`long_journey_fills_up`) when a path keeps people over 30 days.
+- **A broken step pauses the automation.** A step that fails fails that person's run. Once the same block has failed 3 runs in a row, the automation pauses (`error_threshold`), the last run waits at the block, and the workspace's owners and admins are emailed (with an `automation.paused` webhook). Fix the cause, then resume or publish: the held run continues. This is `onError: "pause_run"`, the default; `fail_run` fails each run and never pauses, `skip_node` skips the step and goes on. Set it on the policy or on one block.
+- **Changes that would break it are refused.** While an automation is live, paused, or unpublished with runs still finishing, Unitpost refuses a change that would break it: deleting or archiving a template, segment, topic, campaign, domain or phone number it uses, deleting or renaming a contact field it reads, and a template edit that adds a value its block doesn't map or empties the subject. The answer is `409 resource_in_use` with each automation in `error.details`: change the automation and publish first. If a template or sender is gone or can't send anyway, the run waits at that step and the automation pauses (`dependency_broken`, and you're emailed).
+- **A step that reaches nobody emails you.** When one send step skips 20 people in a row for the same reason with nothing sent between (everyone unsubscribed, not on the topic, over the frequency cap, a missing template value under `onMissingVariables: "skip"`), the workspace's owners and admins get one email a day for that step, naming the reason. Nothing pauses: a skip is a normal outcome.
+- **Call webhook requests are signed.** A Call webhook block signs every request like Unitpost webhooks (svix-id, svix-timestamp, svix-signature), so the receiver checks it with its SDK's verifyWebhook. Leave `secret` out on a new block (or send `"generate"`) and Unitpost generates one: the create or update answers it once (`generated_secrets` on the API, `generatedSecrets` in the app). Give it to whoever builds the receiver right away: it is never shown again. A secret you supply must be whsec_ or 22+ base64url characters; `null` sends unsigned.
+- **People already in a segment or topic.** A segment or topic trigger starts on the change, so people already in it don't enter. Publishing with `backfill_count` (the count the publish preview gave and the person confirmed) also starts them, only when the person asks: at most 10,000 people, about 600 a minute, never anyone who went through it, is unsubscribed or lacks consent, never more than the count confirmed or the automation runs a plan without a balance has left. A refused one is refused before anything goes live; every gate and run still counts.
+- **Consent on every send.** An email's type is its template's: the block has no type of its own, and a `transactional` on the block that disagrees with the template is refused at validate and publish. To change it, change the template's type, never the block: its page in the dashboard, or `category` with `email_templates_update`. It changes every campaign and automation that sends that template, so check its usage first (`email_templates_usage`, in the `templates` toolset) and ask. A marketing template honours the topic (`topicId`) and the global unsubscribe, carries an unsubscribe link, and rides the workspace's marketing sending stream with its campaigns: while marketing is paused that email's run waits and sends once marketing is resumed (after 7 days it ends unsent), and the rest of the automation keeps going; its bounces count against marketing, not receipts and sign-in codes. Too many spam complaints suspend the whole workspace. A transactional template goes to everyone, including people who unsubscribed, with no unsubscribe link: use one only for receipts, security and account notices. A `topicId` needs a marketing template; a fixed `to` (an internal alert) needs a transactional one.
+- **Timing is a block, not a setting.** To send at a sensible local hour, add a Wait until block (`flow.wait.until`) with a time of day in the contact's time zone. To send relative to a date (3 days before `contact.trial_ends_at`, 24 hours before `event.data.appointment_at`), give the Wait until a `relativeTo`; a contact date that changes re-times the wait.
+- **Only new triggers enter, unless you backfill.** Publishing doesn't enroll people who already match. Runs start from trigger events that happen after it goes live, or from a manual enroll, unless a segment or topic automation is published with `backfill_count` (see the backfill rule; only when the person asks).
+- **Texts.** A marketing text needs the contact's recorded SMS consent and waits for the recipient's local quiet hours; transactional texts are not held. The default cap is 1 marketing text per contact per 24 hours (`maxSmsPerSubjectPerDay`).
+
+### Custom events
+
+- Names are your own: lowercase, dot separated, up to 5 parts (`cart.updated`, `order.completed`). No `custom.` prefix.
+- Platform prefixes are reserved and refused: `email.`, `domain.`, `contact.`, `segment.`, `topic.`, `campaign.`, `automation.`, `workspace.`, `message.`, `sms.`, `whatsapp.`, `telegram.`, `sender.`, `push.`, `voice.`, `rcs.`, `chat.`.
+- Link the event to a contact with `email` or `contact_id`. An `email` that isn't a contact yet becomes one when a live automation that needs a contact starts from the event (subscribed, no topics chosen, like `POST /contacts`, its consent source `event`; it counts against the plan's contacts); `create_contact: false` opts out, and then that journey starts no run for it (`guard_trips.unmatched_subject`). At the plan's contact limit no contact is made and no run starts (`guard_trips.contact_limit`). A journey that only emails a fixed address or calls a webhook (an ops alert) runs with no contact either way.
+- Keep secrets out of event data (tokens, one-time codes, passwords, verify or sign-in links): it is kept in the event log and each run's history and goes to every webhook subscribed to the event. Validate warns (`event_data_secret`).
+- Pass `idempotency_key` so a retried request emits once.
+- The first event with a new name registers it. `GET /v1/events/definitions` lists your names and the payload keys seen with them.
+- Sending events needs the events:emit capability. A Sending key created before automations launched doesn't have it (`403 insufficient_scope` says so): create a new Sending key. Webhook endpoints can subscribe to your event names too.
+- A workspace can use 500 event names. A new name past that is refused (`403 limit_reached`) and names can't be deleted yet: reuse one, or contact support to remove names you no longer send. Keep ids and other changing values in `data`, never in the name.
+- A contact an event makes has its email address and nothing else: a template that says "Hi {{first_name}}" fails for them (readiness says `event_contact_no_name`) unless the block gives the name a fallback, used only for a contact without one (`variables: { first_name: { path: "contact.first_name", fallback: "there" } }`), or the name is saved on the contact first.
+- Each event is one request against the workspace's API request limit, which sends share (10 a second by default, with no batch call): a request over it is a `429` that recorded nothing, safe to send again after `Retry-After`.
+
+### Examples
+
+Complete `automations_create` bodies that validate. Replace the ids and the sender with real ones.
+
+**Abandoned cart with a goal.** "When someone leaves items in their cart, remind them after 4 hours and again the next day, but stop as soon as they order."
+
+```json
+{"name":"Abandoned cart","description":"Two reminders, stops when they order.","definition":{"schemaVersion":1,"trigger":{"id":"start","kind":"trigger.event.custom","config":{"eventName":"cart.updated"}},"nodes":[{"id":"wait_4h","kind":"flow.wait.duration","config":{"duration":"PT4H"}},{"id":"reminder","kind":"action.email.send","config":{"templateId":"tmpl_cart_reminder","from":"Acme <hello@mail.acme.com>","topicId":"top_shop_updates","variables":{"cart_url":{"path":"event.data.cart_url","fallback":"https://shop.acme.com/cart"}}}},{"id":"wait_1d","kind":"flow.wait.duration","config":{"duration":"P1D"}},{"id":"last_call","kind":"action.email.send","config":{"templateId":"tmpl_cart_last_call","from":"Acme <hello@mail.acme.com>","topicId":"top_shop_updates","variables":{"cart_url":{"path":"event.data.cart_url","fallback":"https://shop.acme.com/cart"}}}},{"id":"done","kind":"flow.exit","config":{"reason":"Reminders sent"}}],"edges":[{"id":"e1","from":"start","to":"wait_4h"},{"id":"e2","from":"wait_4h","to":"reminder"},{"id":"e3","from":"reminder","to":"wait_1d"},{"id":"e4","from":"wait_1d","to":"last_call"},{"id":"e5","from":"last_call","to":"done"}]},"policy":{"reEntry":"once_per_interval","reEntryInterval":"P7D","maxConcurrentRunsPerSubject":1,"goal":{"eventType":"order.completed","window":"P2D"}}}
+```
+
+**Auto-reply to inbound email.** "When a customer emails us, reply that we got their message and will answer within a day."
+
+```json
+{"name":"Support auto-reply","description":"Acknowledge mail from contacts, once a day per sender.","definition":{"schemaVersion":1,"trigger":{"id":"start","kind":"trigger.email.event","config":{"events":["received"],"ignoreAutomaticMail":true,"filter":{"match":"all","conditions":[{"field":"contact.email","operator":"is_set"}]}}},"nodes":[{"id":"ack","kind":"action.email.send","config":{"templateId":"tmpl_support_ack","from":"Acme Support <support@mail.acme.com>","variables":{"their_message":{"path":"event.data.snippet","fallback":"your message"}}}},{"id":"done","kind":"flow.exit","config":{"reason":"Acknowledged"}}],"edges":[{"id":"e1","from":"start","to":"ack"},{"id":"e2","from":"ack","to":"done"}]},"policy":{"reEntry":"once_per_interval","reEntryInterval":"PT24H"}}
+```
+
+### Errors and debugging
+
+- Validate answers `errors[]` with `code`, `node_id` and `path`; publish refuses with `422 validation_error` and the same codes in `details[]`, or `409 conflict` when people are on removed blocks (read `automations_publish_preview`, ask, pass `removed_blocks`).
+- Why didn't someone get an email: `automation_runs_list` with `contact_id`, then `automation_runs_get`. The step timeline names the block and the reason; a send step's `message_id` is the `email_…` (or `sms_…`) id `email_get` reads for delivery.
+- Why did a run fail: `automation_runs_list` with `status: failed`, then `automation_runs_get`: `failed_node_id` names the block and that step's `error` says why. Once the cause is fixed, `automation_runs_retry` continues one run from that block and `automation_runs_retry_failed` every run that failed since a time. 3 failed runs in a row at one block pause the automation (`error_threshold`, the last run held): resume it once the cause is fixed, or publish the fix, which also continues the held run.
+- A delete, archive, rename or template edit that a live automation depends on answers `409 resource_in_use`, each automation in `error.details` (`atm_…: name (where)`): change the automation and publish it first, or leave the resource as it is.
+- Paused automations: `dependency_unhealthy`, `billing`, `blocked`, `throttled` resume on their own once the cause clears; `user`, `dependency_broken`, `error_threshold`, `budget_exhausted`, `sending_paused` need a resume (fix the cause first; for `dependency_broken` a publish of the changed automation works too); `workspace_suspended`, `staff` need Unitpost support.
+- Pause (`automations_pause`): nothing new starts (a trigger that fires while paused is not replayed later) and runs in progress freeze where they are; resume (`automations_resume`) continues them.
+- Unpublish (`automations_unpublish`): back to a draft you can edit and publish again. On a live automation the runs in progress finish; on a paused one every run in progress ends (`held_runs: "end"`, the default, whether or not it reads `held` yet) unless you pass `held_runs: "release"` to let them finish.
+- Archive (`automations_archive`): switched off at once, runs in progress canceled, read-only, and deleted for good 30 days later unless unarchived.
+- Delete (`automations_delete`): gone for good, at once; it can't be undone.
+- When the person says "turn it off" or "stop it", ask which of these they mean, and say how many people are mid-journey.
+- To retire an automation, archive it (`automations_archive`): it switches off at once, its runs in progress are canceled, it becomes read-only, and it is deleted for good 30 days later unless unarchived (`automations_unarchive`, back switched off: paused if it was published, else a draft). `automations_delete` is permanent and can't be undone: use it only when the person asks to delete for good.
+- Retry a failed run (`automation_runs_retry`) only after fixing its cause; it continues from the failed block and never re-sends what went out.
+
+Full references as MCP resources: `unitpost://automations/guide`, `unitpost://automations/blocks`, `unitpost://automations/paths`, `unitpost://automations/errors`. Guides: `https://www.unitpost.com/guides/automations`; API reference: `https://www.unitpost.com/docs/automations`.
+
+### For the user's own coding agent
+
+When the user wants their repo's agent to follow these rules, offer this block for their AGENTS.md or CLAUDE.md:
+
+```markdown
+## Unitpost automations
+
+- Build and change Unitpost automations through the Unitpost MCP server (`https://mcp.unitpost.com/mcp?toolsets=default,automations`) or the REST API (`https://www.unitpost.com/api/v1`). Never guess a template, segment, topic, sender or event name: read them first.
+- Order: `automations_catalog` → `automations_blueprints` → `event_definitions_list` → `automations_create` → `automations_validate` → `automations_simulate` → `automations_publish`. Fix every validation error by its `node_id` and `path`, and repeat every `heads_up` and readiness item to me.
+- Ask the person before anything that can send: publishing, resuming, enrolling, retrying runs, skipping a wait, and emitting a test event. Drafts, validation and dry runs never send.
+- Our backend starts journeys with `POST /v1/events` (`{ name, email, data, idempotency_key }`). Use the exact event name the automation listens for, lowercase and dot separated (`cart.updated`). An email that isn't a contact yet becomes one when a journey needs it, unless the event says `create_contact: false` (send that for guests).
+- Guards already on, don't rebuild them: an automation never starts from its own sends, and a chain of automations stops after 5 hops; auto-replies, bounces and mail marked Precedence bulk or list never start or resume an email-received run (`ignoreAutomaticMail`, on by default); at most 10 runs of one automation per contact per hour, and one live run per contact at a time (a custom event whose waits, goal or exit rule match the run's own event data: up to 10; on a custom event the person chooses, readiness `runs_per_person`); someone every message would skip by consent (unsubscribed, not on the topic) doesn't enter: no run, not billed (`no_consent`); any other action starts the run as usual; a frequency cap of 3 marketing emails per contact per 24 hours, counted across all automations (over-cap sends skip; `maxSendsPerSubjectPerDay` sets the cap one automation's sends check against that same all-automation count; transactional is never capped); waits and wait-for-event timeouts up to 365 days; runs end after 90 days unless `maxRunDuration` says otherwise (at most 365 days); 50 action steps per run (publish refuses a longer path) and 100 blocks per automation; 10,000 live runs per automation by default; a block that fails 3 runs in a row pauses the automation and emails the owners (`onError: pause_run`, the default); deleting, archiving or renaming something a live automation uses, or a template edit that breaks its step, is refused (`409 resource_in_use`, each automation in `error.details`).
+- Keys: drafts need `automations:write`, going live `automations:publish`, sending events `events:emit`. Read the key from `UNITPOST_API_KEY`; never put it in code or a client bundle.
+- Guides, block reference and examples: https://www.unitpost.com/guides/automations. API reference: https://www.unitpost.com/docs/automations
+```
+<!-- /generated:automations -->
+
 ## Migrating from another provider
 
 If the user currently sends with **Resend, SendGrid, Mailgun, Postmark, Brevo,
@@ -1511,8 +1619,8 @@ with no hand-written code, and the tree below is what the API has today.
 An installed CLI has only the commands of its release, though. When
 `unitpost <command>` answers `Unknown command`, or an SDK has no method for
 something, the API may still have it: the installed version can be behind.
-Compare `unitpost --version` with `npm view unitpost-cli version` (the SDK:
-its registry's latest) and upgrade. What the API can do is what the API
+Tell the user it may be behind, with the update command the CLI's own notice (or `Unknown command`) names, for them to run; don't run it yourself.
+What the API can do is what the API
 reference (https://www.unitpost.com/docs/api) and the MCP server's tool list
 say, never what an installed CLI or SDK lacks. Until the upgrade, call the
 endpoint over HTTP with an API key.
@@ -1529,6 +1637,7 @@ Commands by resource, n is how many:
 | Resource | n | Commands |
 |---|---|---|
 | email | 68 | batch, get, list, list-events, received-raw, retry, send, stats, update; campaigns (cancel, create, delete, duplicate, get, list, list-affected, list-recipients, list-stats, pause, remove-affected, request-review, reschedule, resume, send, stats, unschedule, update, validate); batches (cancel, get, list); domains (create, delete, diagnose, get, list, update, verify); senders (create, delete, get, list, update); received (attachment-url, get, list); templates (create, delete, duplicate, from-library, get, list, list-versions, render, restore-version, test-send, update, usage); threads (delete, get, list, reply); topics (create, delete, get, list, opt-out, update) |
+| automations | 28 | archive, blueprints, cancel-run, cancel-runs, cancel-runs-for-contact, catalog, create, delete, enroll, get, get-run, list, list-runs, list-runs-for-contact, pause, preview-enrollment, publish, publish-preview, resume, retry-failed-runs, retry-run, simulate, skip-wait, stats, unarchive, unpublish, update, validate |
 | org | 26 | plan-quotes (confirm, create, get); shared-plan (add-workspace, get, list-workspaces, remove-workspace, update-workspace); usage (list); webhooks (create, delete, flush, get, list, list-deliveries, replay-delivery, rotate-secret, test, update); workspace-keys (create); workspaces (close, create, get, list, restore, update) |
 | contacts | 18 | activity, addresses, cancel-import, create, delete, export, get, list, set-field, update; imports (get, create, list, retry); segments (list); topics (list, set, update) |
 | brand-kits | 12 | accept-import, add-graphic, cancel-import, create, delete, get, get-import, import, list, reset, set-default, update |
@@ -1542,6 +1651,7 @@ Commands by resource, n is how many:
 | files | 4 | create, delete, get, list |
 | suppressions | 4 | create, delete, get, list |
 | api-keys | 2 | list, usage |
+| events | 2 | emit, list-definitions |
 | spend-caps | 2 | get, update |
 | logs | 1 | list |
 | usage | 1 | get |
@@ -1647,6 +1757,19 @@ Where the command isn't the MCP tool name with spaces for underscores:
 | `webhooks_rotate_secret` | `unitpost webhooks rotate-secret` |
 | `webhooks_list_deliveries` | `unitpost webhooks list-deliveries` |
 | `webhooks_replay_delivery` | `unitpost webhooks replay-delivery` |
+| `event_definitions_list` | `unitpost events list-definitions` |
+| `automations_publish_preview` | `unitpost automations publish-preview` |
+| `automation_runs_list` | `unitpost automations list-runs` |
+| `automation_runs_enroll` | `unitpost automations enroll` |
+| `automation_runs_get` | `unitpost automations get-run` |
+| `automation_runs_cancel` | `unitpost automations cancel-run` |
+| `automation_runs_skip_wait` | `unitpost automations skip-wait` |
+| `automation_runs_retry` | `unitpost automations retry-run` |
+| `automation_runs_retry_failed` | `unitpost automations retry-failed-runs` |
+| `automation_runs_cancel_live` | `unitpost automations cancel-runs` |
+| `automation_runs_for_contact` | `unitpost automations list-runs-for-contact` |
+| `automation_runs_cancel_for_contact` | `unitpost automations cancel-runs-for-contact` |
+| `automation_runs_enroll_preview` | `unitpost automations preview-enrollment` |
 | `spend_caps_get` | `unitpost spend-caps get` |
 | `spend_caps_update` | `unitpost spend-caps update` |
 | `organization_workspaces_list` | `unitpost org workspaces list` |
@@ -1858,6 +1981,12 @@ table, and Ask Unit's own checks are tested against it. *Before* runs ahead of t
 | `email_domains_verify` | `email_domains_get`: DNS can take minutes to hours and Unitpost keeps re-checking a pending domain in the background, so call verify once, never in a loop | `email_domains_get`: `status` `verified` or `degraded` can send; `pending` or `verifying`: tell the user and read it again later; `failed`: `email_domains_diagnose` lists each fix |
 | `email_domains_update` | `email_domains_get`: to turn receiving on (`capabilities.receiving` `enabled`) the domain's `status` is `verified` or `degraded`; before the user publishes `receiving.record`, `receiving.checks.other_mx_found` `true` means the name already gets mail elsewhere and the record takes it over, so confirm with the user or receive on a subdomain | `email_domains_get`: `capabilities.receiving` is `enabled` or `disabled` as you set it; mail arrives once `receiving.status` is `verified` (the record is published and `email_domains_verify` has seen it) |
 | `contacts_update` | `contacts_get`: when you send `custom_fields`, start from the contact's current `custom_fields`: the map you send replaces the whole map |  |
+| `automations_publish` | `automations_validate`: `ok` and `readiness.ready` are `true`; otherwise tell the user each `readiness.items[]` blocker or needs_input (its `message` and `fix`) and ask for what only they can provide (a template's content, a verified domain, the event their backend sends with `events_emit`) | `automations_get`: `status` is `active` |
+| `automations_pause` |  | `automations_get`: `status` is `paused` |
+| `automations_resume` |  | `automations_get`: `status` is `active` |
+| `automations_unpublish` |  | `automations_get`: `status` is `draft` |
+| `automations_archive` |  | `automations_get`: `status` is `archived`; tell the user `delete_after`, when it is deleted for good unless unarchived |
+| `automations_unarchive` |  | `automations_get`: `status` is `paused` (resume it to send again) or `draft` (publish it); it never sends by itself |
 <!-- /generated:agent-checks -->
 
 ## Steps that need the dashboard
