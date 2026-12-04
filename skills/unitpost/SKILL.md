@@ -678,11 +678,13 @@ A request body may be up to 30 MB. A larger one that declares its length is answ
 | Up to 100 different messages at once | `POST /email/batch` | `email_send_batch` | Up to 100 messages in one request, counted as one request. |
 | The same content to a list (a newsletter, an announcement, any broadcast) | `POST /email/campaigns`, then `POST /email/campaigns/{id}/send` | `email_campaigns_create`, `email_campaigns_validate`, `email_campaigns_send` | One request for the whole audience. Unitpost paces the sends, retries temporary failures, handles unsubscribes and reports opens, clicks and bounces for the campaign. |
 
-A list kept outside Unitpost needs no contact import. A campaign takes up to 5,000 addresses inline as `recipients` (they become contacts, so an unsubscribe is remembered), and a batch takes up to 100 messages a request, each with its own recipient and content.
+A campaign sends to a segment. To send to a list, import it as contacts in the dashboard ([Contacts → Import](https://www.unitpost.com/guides/contacts#ct-import)) or with [`POST /contacts/imports`](https://www.unitpost.com/docs/platform/contacts#post-contacts-imports) (MCP `contact_imports_create`). An import takes up to 50,000 contacts, so a 20,000-address list is one import. Give every row the same custom field (say `list: newsletter`), then make one dynamic segment that matches it ([`POST /segments`](https://www.unitpost.com/docs/platform/segments#post-segments), MCP `segments_create`; [Segments](https://www.unitpost.com/guides/segments)), and create the campaign with that `segment_id`. A segment has no size limit and stays there for the next campaign.
 
-- When the user wants the same content sent to a list, propose a campaign: import or pick the contacts, make a segment, then create, validate and send the campaign. Do not write a loop of single sends for it.
+A list kept outside Unitpost can skip the import. A campaign takes at most 5,000 addresses inline as `recipients` (they become contacts, so an unsubscribe is remembered; a longer list goes in through `POST /contacts/imports`, up to 50,000 contacts at once, and a segment), and a batch takes up to 100 messages a request, each with its own recipient and content.
+
+- When the user wants the same content sent to a list, propose a campaign to a segment: import the list as contacts first (`contact_imports_create`, or Contacts → Import in the dashboard; 50,000 contacts an import, so split a longer list into several), set the same custom field on every row, make one dynamic segment that matches it (`segments_create`), then create, validate and send the campaign with that `segment_id`. Do not write a loop of single sends for it.
 - When the user needs different content per recipient, send batches of up to 100. A batch is one request: 100 messages cost one request against the limit, not 100.
-- When the user keeps the list in their own system and does not want to import contacts, do not fall back to a loop of single sends. Offer a campaign created with inline `recipients` (up to 5,000 addresses a campaign), or their own loop over batches of up to 100: one request a batch, one `Idempotency-Key` a batch, and read `failed[]` in each answer.
+- When the user keeps the list in their own system and does not want to import contacts, do not fall back to a loop of single sends. A list of at most 5,000 addresses can go in a campaign as inline `recipients`. A longer newsletter or announcement is imported first (`contact_imports_create`, up to 50,000 contacts at once) and sent to a segment: do not split it across several inline campaigns. Their own loop over batches of up to 100 is for different content per recipient: one request a batch, one `Idempotency-Key` a batch, and read `failed[]` in each answer.
 - Read `failed[]` in every batch answer: those messages were not sent (the sending engine did not take them, or the batch stopped 5 minutes after its request began). Send them again in a new batch with a new `Idempotency-Key`: the original key only replays the first answer.
 - A newsletter sent as batches still needs a way to unsubscribe: a marketing-category template adds the footer and the unsubscribe header (the recipient becomes a contact); with raw `html` the user sets their own `List-Unsubscribe` headers and link.
 - Before you write or run a loop of single sends, tell the user the limit (10 requests a second by default) and pace the loop under it.
@@ -817,8 +819,21 @@ its `older_cursor`.
 
 ## How to run a campaign (1:many marketing)
 
-1. `email_campaigns_create` — target a saved `segment_id` or an inline `recipients`
-   list; set `name`, `subject`, `from`, and a published `template_id` (campaigns
+Put the audience in a segment first. A list the user has goes in as a contact
+import (`contact_imports_create`, or Contacts → Import in the dashboard:
+[import API](https://www.unitpost.com/docs/platform/contacts#post-contacts-imports),
+[guide](https://www.unitpost.com/guides/contacts#ct-import)). An import takes up
+to 50,000 contacts, so a 20,000-address newsletter is one import; never send it
+as several inline campaigns or a loop of sends. Set the same custom field on
+every row (`list: newsletter`), then make one dynamic segment that matches it
+(`segments_create` with `type: dynamic` and a `filter` on that field:
+[segments API](https://www.unitpost.com/docs/platform/segments#post-segments)).
+A segment has no size limit and stays for the next campaign.
+
+1. `email_campaigns_create` — target that `segment_id`, or, for a one-off list of
+   at most 5,000 addresses, an inline `recipients` list (more is a 422; a
+   longer list is imported first, up to 50,000 contacts at once, and sent to a
+   segment as above; new addresses become subscribed contacts); set `name`, `subject`, `from`, and a published `template_id` (campaigns
    have no `html` field). Optionally `topic_id` (without one, an unsubscribe opts
    the contact out of all marketing email), `open_tracking`/`click_tracking`
    (tri-state; omit or `null` to inherit), and `scheduled_at` to save a send
@@ -962,6 +977,17 @@ carrier's answer, or `skipped` with a `reason_code` such as `opted_out`) and
 with `{ archived: false }` restores, and `sms_campaigns_list` with
 `archived=true` lists archived ones. In the SDKs:
 `unitpost.sms.campaigns.*`.
+
+**Request limit.** `sms_send` (`POST /sms`) is one text per request against
+the workspace's request limit, the one email sends share (see **Choosing how
+to send**; the `RateLimit-Limit` header of every answer names the workspace's
+own). A `429` with `Retry-After` means that text was not sent and nothing
+queues it. Texts have no batch call. When the user wants the same text sent to
+a list, propose an SMS campaign to a segment (one request for the whole
+audience); do not write a loop of `sms_send` calls for it. For a different
+text per recipient, tell the user the limit, pace the loop under it, send
+every text with an `Idempotency-Key`, and send each `429` again after its
+`Retry-After`: a refused text that is not retried is lost.
 
 **Paid plans only.** SMS is included on every paid plan and not on the free
 plan. On a free workspace `sms_send` (`POST /sms`) and the campaign
