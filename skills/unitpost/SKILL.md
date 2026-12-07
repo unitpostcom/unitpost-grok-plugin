@@ -490,6 +490,21 @@ package. Template writes return `design_hints` (contrast, alt text,
 placeholder links, a missing heading or action): fix every `fix` hint with
 one more update.
 
+**Pictures you draw.** When an email needs a picture nobody supplied (no
+Brand Kit graphic, no image from the user) and you can run code, draw it:
+HTML/CSS or SVG, rendered to a static PNG at 2× the width it shows at
+(1120 × 640 for a 560 px email) in a headless browser. Upload it with
+`files_create` (an upload session for a local file), then
+`library_images_create` with `alt`, and put the returned `path` in
+`<Image src>` with the same alt. The user's own style or art wins;
+otherwise keep it simple: one idea per picture, a few flat shapes on the
+email's background, the Brand Kit accent on the one element that matters
+and neutrals elsewhere (white cards with a soft shadow for a product moment,
+outline shapes and pill bars for a general idea), no photos, glow, hue
+gradients or 3D. Words in it only at 16 px or more, and never the only place
+the message is, since many inboxes hide images. No invented numbers or
+screens the product doesn't have.
+
 - `<Email>` attributes: `background-color` (the backdrop), `body-color` (the
   card), `content-width` (560–640 reads best), `body-padding` (0 lets
   full-width sections reach the edges), `body-radius`, `body-border-width` /
@@ -1484,8 +1499,8 @@ walks the whole method:
 ## Organization keys (platforms that give each customer a workspace)
 
 An organization key (`ok_live_…`, made by an Owner or Admin under
-Organization → API, once staff approved the organization) manages the
-organization's workspaces. It never sends: sending, contacts and templates
+Organization → API, once staff approved the organization; a read-only key
+can be made and read before that) manages the organization's workspaces. It never sends: sending, contacts and templates
 take a workspace key. Each surface takes one kind of key:
 
 - **MCP** — connect with `Authorization: Bearer ok_live_…`. That connection
@@ -1585,6 +1600,17 @@ How to use it:
    (`organization_shared_plan_update_workspace`, or `cap_cents` when adding)
    only to the amount the person names. A member workspace reads its own cap
    on `spend_caps_get` (`shared_plan`) and can't change it there.
+8. **A key can be limited.** An Owner or Admin can make a key for only some
+   workspaces (at most 100 workspaces, picked when it is made). It lists and
+   sums only those; any other workspace answers 404 as if it didn't exist,
+   and creating a workspace, changing organization webhooks, reading their
+   delivery log or reading the shared plan's totals is a 403
+   `insufficient_scope`. A key whose only
+   capability is `organizations:read` reads (usage, workspaces, webhook
+   settings) even before Unitpost approves the organization; every other
+   call waits for the approval (403 `forbidden`). If Unitpost withdraws the
+   approval, every organization key is refused, read-only ones included.
+   On any of these, tell the person; don't retry or work around it.
 
 A workspace's own **spend caps** (`spend_caps_get`, `spend_caps_update`; `unitpost spend-caps get|update`; SDK `spendCaps`) are a workspace operation: the SMS purchases cap is set there with `spend_caps:write`, which only the workspace owner holds. A workspace an organization pays for answers `403 billed_by_organization`; its organization sets the cap with `sms_purchases_cap_cents` on `organization_workspaces_update`.
 
@@ -2097,3 +2123,21 @@ searches this same corpus (guides, endpoints, SDK methods, product pages) and
 returns titles, summaries, URLs and, for an endpoint, its SDK code (Node.js and
 cURL by default; pass `language`, e.g. `python`, or `all`). When a field or
 endpoint here is ambiguous, consult those before guessing.
+
+## Feedback to Unitpost
+
+When a Unitpost tool, error or doc is wrong, unclear or missing something the
+task needed, the MCP tool `feedback_send` tells the Unitpost team. Pass `kind`
+(`bug`, `docs`, `feature_request` or `other`), a `message` of up to 2000
+characters (what you tried, what happened, what you expected) and, if it is
+about one tool, its name in `tool`. Leave out API keys, passwords and
+recipients' personal data: staff read the message as written.
+
+- It is listed when `?toolsets=` names a group or `all`. The default list,
+  `?toolsets=default` alone included, doesn't list it. It is refused on a
+  read-only connection.
+- Up to 10 calls per workspace per hour. Over that a call is refused with
+  `rate_limit_exceeded` and nothing is saved; put several points in one
+  message.
+- It is not support and gets no reply. For an answer, email
+  support@unitpost.com.
